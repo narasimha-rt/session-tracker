@@ -1,0 +1,84 @@
+package com.example.sessiontracker.ui
+
+import android.app.Application
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.lifecycle.AndroidViewModel
+import com.example.sessiontracker.data.ActivityPackage
+import com.example.sessiontracker.data.SessionLog
+import com.example.sessiontracker.data.SessionRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+
+class SessionViewModel(application: Application) : AndroidViewModel(application) {
+    private val repository = SessionRepository(application)
+
+    val allPackages: Flow<List<ActivityPackage>> = repository.allPackages
+    val archivedPackages: Flow<List<ActivityPackage>> = repository.archivedPackages
+
+    val recentActivity: Flow<List<Pair<SessionLog, ActivityPackage?>>> = 
+        repository.allLogs.combine(repository.allPackages) { logs, packages ->
+            logs.take(10).map { log ->
+                Pair(log, packages.find { it.id == log.activityId })
+            }
+        }
+
+    fun addPackage(name: String, totalSessions: Int, colorHex: Long) {
+        repository.insertPackage(ActivityPackage(name = name, totalSessions = totalSessions, colorHex = colorHex))
+    }
+
+    fun logSession(activityId: Long, timestamp: Long = System.currentTimeMillis()) {
+        repository.insertSessionLog(SessionLog(activityId = activityId, timestamp = timestamp))
+    }
+
+    fun deleteSession(logId: Long) {
+        repository.deleteSessionLog(logId)
+    }
+
+    fun deletePackage(packageId: Long) {
+        repository.deletePackage(packageId)
+    }
+
+    fun archivePackage(packageId: Long) {
+        repository.archivePackage(packageId)
+    }
+
+    fun extendPackage(packageId: Long, additionalSessions: Int) {
+        repository.extendPackage(packageId, additionalSessions)
+    }
+
+    /** Writes a JSON backup to the given SAF uri. Returns null on success, else an error message. */
+    suspend fun exportTo(uri: Uri): String? = withContext(Dispatchers.IO) {
+        try {
+            val json = repository.exportJson()
+            getApplication<Application>().contentResolver.openOutputStream(uri, "wt")?.use {
+                it.write(json.toByteArray(Charsets.UTF_8))
+            } ?: return@withContext "Could not open file for writing"
+            null
+        } catch (e: Exception) {
+            e.message ?: "Export failed"
+        }
+    }
+
+    /** Replaces all data with the backup at the given uri. Returns null on success, else an error message. */
+    suspend fun importFrom(uri: Uri): String? = withContext(Dispatchers.IO) {
+        try {
+            val json = getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                it.readBytes().toString(Charsets.UTF_8)
+            } ?: return@withContext "Could not open file"
+            repository.importJson(json)
+            null
+        } catch (e: Exception) {
+            "Invalid backup file: ${e.message ?: "unknown error"}"
+        }
+    }
+
+    fun getLogsForActivity(activityId: Long): Flow<List<SessionLog>> {
+        return repository.getLogsForActivity(activityId)
+    }
+
+    fun getLogCountForActivity(activityId: Long): Flow<Int> {
+        return repository.getLogCountForActivity(activityId)
+    }
+}
