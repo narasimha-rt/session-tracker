@@ -24,6 +24,16 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
+    /** Logs from archived packages that share [name] (e.g. an earlier "Shayan" package). */
+    fun getArchivedLogsForName(name: String, excludePackageId: Long): Flow<List<SessionLog>> =
+        repository.archivedPackages.combine(repository.allLogs) { archived, logs ->
+            val ids = archived
+                .filter { it.id != excludePackageId && it.name.trim().equals(name.trim(), ignoreCase = true) }
+                .map { it.id }
+                .toSet()
+            logs.filter { it.activityId in ids }
+        }
+
     fun addPackage(name: String, totalSessions: Int, colorHex: Long) {
         repository.insertPackage(ActivityPackage(name = name, totalSessions = totalSessions, colorHex = colorHex))
     }

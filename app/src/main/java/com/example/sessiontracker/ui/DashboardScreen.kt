@@ -55,17 +55,6 @@ fun DashboardScreen(
     var showDurationDialog by remember { mutableStateOf(false) }
     var selectedDurationMinutes by remember { mutableIntStateOf(0) }
 
-    // Always initialize DatePickerState with TODAY
-    val todayMidnightUtc = remember {
-        val c = Calendar.getInstance()
-        c.set(Calendar.HOUR_OF_DAY, 0)
-        c.set(Calendar.MINUTE, 0)
-        c.set(Calendar.SECOND, 0)
-        c.set(Calendar.MILLISECOND, 0)
-        c.timeInMillis
-    }
-    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = todayMidnightUtc)
-
     // Confirmation Dialog States
     var packageToDelete by remember { mutableStateOf<Long?>(null) }
     var logToDelete by remember { mutableStateOf<Long?>(null) }
@@ -168,6 +157,9 @@ fun DashboardScreen(
 
     // Date Picker Dialog — opens with TODAY pre-selected
     if (showDatePicker && selectedPackageIdForDate != null) {
+        // Created fresh each time the dialog opens (it leaves composition when closed), so it
+        // always starts on today instead of remembering the previously logged date.
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = todayUtcMidnight())
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
@@ -433,6 +425,28 @@ fun DashboardScreen(
     }
 }
 
+/**
+ * Today's date as midnight UTC, which is what Material's DatePicker uses for a selected day.
+ * Built from the local calendar date so it never lands on the wrong day in non-UTC time zones.
+ */
+internal fun todayUtcMidnight(): Long {
+    val local = Calendar.getInstance()
+    return Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+        clear()
+        set(local.get(Calendar.YEAR), local.get(Calendar.MONTH), local.get(Calendar.DAY_OF_MONTH))
+    }.timeInMillis
+}
+
+/** Dimmer green used for days logged under an earlier, archived package of the same name. */
+internal val EARLIER_SESSION_COLOR = Color(0xFF22C55E).copy(alpha = 0.45f)
+
+/** Set of (year, month, day) in local time for each log's date. */
+internal fun List<SessionLog>.toDaySet(): Set<Triple<Int, Int, Int>> = map { log ->
+    val cal = Calendar.getInstance()
+    cal.timeInMillis = log.timestamp
+    Triple(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
+}.toSet()
+
 /** Parses hours typed by the user ("10", "7.5") into whole minutes; 0 if invalid. */
 internal fun hoursToMinutes(text: String): Int =
     ((text.toDoubleOrNull() ?: 0.0) * 60).toInt().coerceAtLeast(0)
@@ -448,6 +462,10 @@ fun SessionDetailView(
     onDeleteLogClick: (Long) -> Unit
 ) {
     val logs by viewModel.getLogsForActivity(activityPackage.id).collectAsState(initial = emptyList())
+    // Earlier archived packages with the same name, shown on the calendar only
+    val earlierLogs by remember(activityPackage.id, activityPackage.name) {
+        viewModel.getArchivedLogsForName(activityPackage.name, activityPackage.id)
+    }.collectAsState(initial = emptyList())
     // Sessions count logs; court packages sum logged minutes
     val logCount = activityPackage.usedBy(logs)
     val capacity = activityPackage.capacity
@@ -649,7 +667,7 @@ fun SessionDetailView(
         // Content: List View or Calendar View
         if (showCalendarView) {
             item {
-                SessionCalendarView(logs = logs, accentColor = accentColor)
+                SessionCalendarView(logs = logs, accentColor = accentColor, earlierLogs = earlierLogs)
             }
         } else {
             if (logs.isEmpty()) {
@@ -693,15 +711,11 @@ fun ToggleTab(label: String, isSelected: Boolean, accentColor: Color, onClick: (
 
 
 @Composable
-fun SessionCalendarView(logs: List<SessionLog>, accentColor: Color) {
+fun SessionCalendarView(logs: List<SessionLog>, accentColor: Color, earlierLogs: List<SessionLog> = emptyList()) {
     // Build a set of (year, month, day) for logged days
-    val loggedDays = remember(logs) {
-        logs.map { log ->
-            val cal = Calendar.getInstance()
-            cal.timeInMillis = log.timestamp
-            Triple(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
-        }.toSet()
-    }
+    val loggedDays = remember(logs) { logs.toDaySet() }
+    // Days from earlier archived packages with the same name
+    val earlierDays = remember(earlierLogs) { earlierLogs.toDaySet() }
 
     // Show the current month calendar; you can later add navigation
     val today = Calendar.getInstance()
@@ -785,6 +799,7 @@ fun SessionCalendarView(logs: List<SessionLog>, accentColor: Color) {
                     val isValidDay = dayNum in 1..daysInMonth
                     val triple = Triple(displayYear, displayMonth, dayNum)
                     val isLogged = isValidDay && loggedDays.contains(triple)
+                    val isEarlier = isValidDay && !isLogged && earlierDays.contains(triple)
                     val isToday = isValidDay && triple == todayTriple
 
                     Box(
@@ -799,7 +814,11 @@ fun SessionCalendarView(logs: List<SessionLog>, accentColor: Color) {
                                     .size(36.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (isLogged) Color(0xFF22C55E) else Color.Transparent
+                                        when {
+                                            isLogged -> Color(0xFF22C55E)
+                                            isEarlier -> EARLIER_SESSION_COLOR
+                                            else -> Color.Transparent
+                                        }
                                     )
                                     .then(
                                         if (isToday && !isLogged) Modifier.border(1.5.dp, accentColor, CircleShape)
@@ -810,8 +829,8 @@ fun SessionCalendarView(logs: List<SessionLog>, accentColor: Color) {
                                 Text(
                                     text = dayNum.toString(),
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                    color = if (isLogged) Color.White else MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = if (isLogged || isToday) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isLogged || isEarlier) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = if (isLogged || isEarlier || isToday) FontWeight.Bold else FontWeight.Normal,
                                     textAlign = TextAlign.Center
                                 )
                             }
@@ -829,6 +848,13 @@ fun SessionCalendarView(logs: List<SessionLog>, accentColor: Color) {
                 Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(Color(0xFF22C55E)))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("Session logged", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (earlierDays.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(EARLIER_SESSION_COLOR))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Earlier package (archived)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
