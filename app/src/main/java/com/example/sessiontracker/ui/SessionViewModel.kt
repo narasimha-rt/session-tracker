@@ -28,8 +28,17 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         repository.insertPackage(ActivityPackage(name = name, totalSessions = totalSessions, colorHex = colorHex))
     }
 
-    fun logSession(activityId: Long, timestamp: Long = System.currentTimeMillis()) {
-        repository.insertSessionLog(SessionLog(activityId = activityId, timestamp = timestamp))
+    /** Court-booking package sized in hours (stored as minutes). */
+    fun addCourtPackage(name: String, totalMinutes: Int, colorHex: Long) {
+        repository.insertPackage(
+            ActivityPackage(name = name, totalSessions = 0, colorHex = colorHex, isCourt = true, totalMinutes = totalMinutes)
+        )
+    }
+
+    fun logSession(activityId: Long, timestamp: Long = System.currentTimeMillis(), durationMinutes: Int = 0) {
+        repository.insertSessionLog(
+            SessionLog(activityId = activityId, timestamp = timestamp, durationMinutes = durationMinutes)
+        )
     }
 
     fun deleteSession(logId: Long) {
@@ -44,8 +53,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         repository.archivePackage(packageId)
     }
 
-    fun extendPackage(packageId: Long, additionalSessions: Int) {
-        repository.extendPackage(packageId, additionalSessions)
+    /** [amount] is in the package's unit: minutes for court packages, sessions otherwise. */
+    fun extendPackage(packageId: Long, amount: Int) {
+        repository.extendPackage(packageId, amount)
     }
 
     /** Writes a JSON backup to the given SAF uri. Returns null on success, else an error message. */

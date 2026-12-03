@@ -90,9 +90,14 @@ class SessionRepository(context: Context) {
         saveData()
     }
 
-    fun extendPackage(packageId: Long, additionalSessions: Int) {
+    /** [amount] is in the package's unit: minutes for court packages, sessions otherwise. */
+    fun extendPackage(packageId: Long, amount: Int) {
         packages.value = packages.value.map {
-            if (it.id == packageId) it.copy(totalSessions = it.totalSessions + additionalSessions) else it
+            when {
+                it.id != packageId -> it
+                it.isCourt -> it.copy(totalMinutes = it.totalMinutes + amount)
+                else -> it.copy(totalSessions = it.totalSessions + amount)
+            }
         }
         saveData()
     }

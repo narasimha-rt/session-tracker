@@ -25,7 +25,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sessiontracker.data.ActivityPackage
+import com.example.sessiontracker.data.COURT_DURATIONS_MINUTES
 import com.example.sessiontracker.data.SessionLog
+import com.example.sessiontracker.data.formatHours
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -49,6 +51,9 @@ fun DashboardScreen(
     // DatePicker State for logging — default to TODAY (midnight UTC of current day)
     var showDatePicker by remember { mutableStateOf(false) }
     var selectedPackageIdForDate by remember { mutableStateOf<Long?>(null) }
+    // Court packages: pick a duration first, then the date
+    var showDurationDialog by remember { mutableStateOf(false) }
+    var selectedDurationMinutes by remember { mutableIntStateOf(0) }
 
     // Always initialize DatePickerState with TODAY
     val todayMidnightUtc = remember {
@@ -118,7 +123,8 @@ fun DashboardScreen(
                             viewModel = viewModel,
                             onLogClick = {
                                 selectedPackageIdForDate = activityPackage.id
-                                showDatePicker = true
+                                selectedDurationMinutes = 0
+                                if (activityPackage.isCourt) showDurationDialog = true else showDatePicker = true
                             },
                             onDeletePackageClick = { packageToDelete = activityPackage.id },
                             onArchivePackageClick = { packageToArchive = activityPackage.id },
@@ -131,6 +137,35 @@ fun DashboardScreen(
         }
     }
 
+    // Court duration dialog — 1h / 1.5h / 2h, then continues to the date picker
+    if (showDurationDialog && selectedPackageIdForDate != null) {
+        AlertDialog(
+            onDismissRequest = { showDurationDialog = false },
+            title = { Text("How long was the booking?") },
+            text = {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    COURT_DURATIONS_MINUTES.forEach { minutes ->
+                        FilterChip(
+                            selected = selectedDurationMinutes == minutes,
+                            onClick = { selectedDurationMinutes = minutes },
+                            label = { Text(formatHours(minutes)) }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = selectedDurationMinutes > 0,
+                    onClick = {
+                        showDurationDialog = false
+                        showDatePicker = true
+                    }
+                ) { Text("Next") }
+            },
+            dismissButton = { TextButton(onClick = { showDurationDialog = false }) { Text("Cancel") } }
+        )
+    }
+
     // Date Picker Dialog — opens with TODAY pre-selected
     if (showDatePicker && selectedPackageIdForDate != null) {
         DatePickerDialog(
@@ -138,7 +173,7 @@ fun DashboardScreen(
             confirmButton = {
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let { timestamp ->
-                        viewModel.logSession(selectedPackageIdForDate!!, timestamp)
+                        viewModel.logSession(selectedPackageIdForDate!!, timestamp, selectedDurationMinutes)
                     }
                     showDatePicker = false
                 }) { Text("Confirm") }
@@ -167,15 +202,33 @@ fun DashboardScreen(
             "Red"    to 0xFFFF1744
         )
         var selectedColor by remember { mutableLongStateOf(0xFF00E5FF) }
+        var isCourtPackage by remember { mutableStateOf(false) }
 
         AlertDialog(
             onDismissRequest = { showAddPackageDialog = false },
-            title = { Text("Create New Session Package") },
+            title = { Text("Create New Package") },
             text = {
                 Column {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SuggestionChip(onClick = { newPackageName = "RSF"; newTotalSessions = "10" }, label = { Text("RSF") })
-                        SuggestionChip(onClick = { newPackageName = "Shayan"; newTotalSessions = "7" }, label = { Text("Shayan") })
+                        FilterChip(
+                            selected = !isCourtPackage,
+                            onClick = { isCourtPackage = false },
+                            label = { Text("Sessions") }
+                        )
+                        FilterChip(
+                            selected = isCourtPackage,
+                            onClick = { isCourtPackage = true },
+                            label = { Text("Court (hours)") }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (isCourtPackage) {
+                            SuggestionChip(onClick = { newPackageName = "Court"; newTotalSessions = "10" }, label = { Text("Court 10h") })
+                        } else {
+                            SuggestionChip(onClick = { newPackageName = "RSF"; newTotalSessions = "10" }, label = { Text("RSF") })
+                            SuggestionChip(onClick = { newPackageName = "Shayan"; newTotalSessions = "7" }, label = { Text("Shayan") })
+                        }
                     }
                     OutlinedTextField(
                         value = newPackageName,
@@ -186,8 +239,10 @@ fun DashboardScreen(
                     OutlinedTextField(
                         value = newTotalSessions,
                         onValueChange = { newTotalSessions = it },
-                        label = { Text("Total Session Count") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                        label = { Text(if (isCourtPackage) "Total Hours (e.g. 10)" else "Total Session Count") },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (isCourtPackage) KeyboardType.Decimal else KeyboardType.Number
+                        )
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text("Pick a colour", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -223,10 +278,20 @@ fun DashboardScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val count = newTotalSessions.toIntOrNull() ?: 0
-                    if (newPackageName.isNotBlank() && count > 0) {
-                        viewModel.addPackage(newPackageName, count, selectedColor)
-                        showAddPackageDialog = false
+                    if (newPackageName.isNotBlank()) {
+                        if (isCourtPackage) {
+                            val minutes = hoursToMinutes(newTotalSessions)
+                            if (minutes > 0) {
+                                viewModel.addCourtPackage(newPackageName, minutes, selectedColor)
+                                showAddPackageDialog = false
+                            }
+                        } else {
+                            val count = newTotalSessions.toIntOrNull() ?: 0
+                            if (count > 0) {
+                                viewModel.addPackage(newPackageName, count, selectedColor)
+                                showAddPackageDialog = false
+                            }
+                        }
                     }
                 }) { Text("Add") }
             },
@@ -285,9 +350,12 @@ fun DashboardScreen(
     if (packageToExtend != null) {
         val targetPkg = packages.find { it.id == packageToExtend }
         var extendCount by remember { mutableStateOf("7") }
-        val currentTotal = targetPkg?.totalSessions ?: 0
-        val extraSessions = extendCount.toIntOrNull() ?: 0
-        val newTotal = currentTotal + extraSessions
+        val isCourtTarget = targetPkg?.isCourt == true
+        val currentTotal = targetPkg?.capacity ?: 0
+        // Court packages are extended in hours (input) but stored in minutes
+        val extraAmount = if (isCourtTarget) hoursToMinutes(extendCount) else (extendCount.toIntOrNull() ?: 0)
+        val newTotal = currentTotal + extraAmount
+        fun fmt(amount: Int) = if (isCourtTarget) formatHours(amount) else amount.toString()
 
         AlertDialog(
             onDismissRequest = { packageToExtend = null; extendCount = "" },
@@ -295,7 +363,7 @@ fun DashboardScreen(
             text = {
                 Column {
                     Text(
-                        "Add more sessions to ${targetPkg?.name ?: "this package"}:",
+                        "Add more ${if (isCourtTarget) "hours" else "sessions"} to ${targetPkg?.name ?: "this package"}:",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -305,7 +373,7 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        listOf("5", "7", "10", "12").forEach { preset ->
+                        (if (isCourtTarget) listOf("5", "10", "15", "20") else listOf("5", "7", "10", "12")).forEach { preset ->
                             SuggestionChip(
                                 onClick = { extendCount = preset },
                                 label = { Text("+$preset") },
@@ -318,9 +386,13 @@ fun DashboardScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedTextField(
                         value = extendCount,
-                        onValueChange = { extendCount = it.filter { c -> c.isDigit() } },
-                        label = { Text("Extra sessions to add") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        onValueChange = {
+                            extendCount = it.filter { c -> c.isDigit() || (isCourtTarget && c == '.') }
+                        },
+                        label = { Text(if (isCourtTarget) "Extra hours to add" else "Extra sessions to add") },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (isCourtTarget) KeyboardType.Decimal else KeyboardType.Number
+                        ),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -332,7 +404,7 @@ fun DashboardScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Summary: $currentTotal + $extraSessions = $newTotal sessions total",
+                            text = "Summary: ${fmt(currentTotal)} + ${fmt(extraAmount)} = ${fmt(newTotal)} ${if (isCourtTarget) "total" else "sessions total"}",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -343,16 +415,15 @@ fun DashboardScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val count = extendCount.toIntOrNull() ?: 0
-                        if (count > 0) {
-                            viewModel.extendPackage(packageToExtend!!, count)
+                        if (extraAmount > 0) {
+                            viewModel.extendPackage(packageToExtend!!, extraAmount)
                             packageToExtend = null
                             extendCount = ""
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
-                    Text("Extend to $newTotal", fontWeight = FontWeight.Bold)
+                    Text("Extend to ${fmt(newTotal)}", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -361,6 +432,10 @@ fun DashboardScreen(
         )
     }
 }
+
+/** Parses hours typed by the user ("10", "7.5") into whole minutes; 0 if invalid. */
+internal fun hoursToMinutes(text: String): Int =
+    ((text.toDoubleOrNull() ?: 0.0) * 60).toInt().coerceAtLeast(0)
 
 @Composable
 fun SessionDetailView(
@@ -373,13 +448,15 @@ fun SessionDetailView(
     onDeleteLogClick: (Long) -> Unit
 ) {
     val logs by viewModel.getLogsForActivity(activityPackage.id).collectAsState(initial = emptyList())
-    val logCount = logs.size
+    // Sessions count logs; court packages sum logged minutes
+    val logCount = activityPackage.usedBy(logs)
+    val capacity = activityPackage.capacity
 
-    val progress = if (activityPackage.totalSessions > 0) {
-        (logCount.toFloat() / activityPackage.totalSessions.toFloat()).coerceIn(0f, 1f)
+    val progress = if (capacity > 0) {
+        (logCount.toFloat() / capacity.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
-    val remaining = (activityPackage.totalSessions - logCount).coerceAtLeast(0)
+    val remaining = (capacity - logCount).coerceAtLeast(0)
     val accentColor = Color(activityPackage.displayColorHex)
 
     // Toggle between List and Calendar view
@@ -464,23 +541,23 @@ fun SessionDetailView(
                             )
                             Row(verticalAlignment = Alignment.Bottom) {
                                 Text(
-                                    text = "$logCount",
+                                    text = activityPackage.formatAmount(logCount),
                                     style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.ExtraBold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = " / ${activityPackage.totalSessions}",
+                                    text = " / ${activityPackage.formatAmount(capacity)}",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(bottom = 2.dp)
                                 )
                             }
                             Text(
-                                text = "$remaining remaining",
+                                text = "${activityPackage.formatAmount(remaining)} remaining",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (remaining == 0 && activityPackage.totalSessions > 0) {
+                            if (remaining == 0 && capacity > 0) {
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = "All Completed! 🎉",
@@ -792,7 +869,7 @@ fun HistoryRow(log: SessionLog, onDelete: () -> Unit) {
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = dateString,
+                    text = if (log.durationMinutes > 0) "$dateString · ${formatHours(log.durationMinutes)}" else dateString,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sessiontracker.data.ActivityPackage
 import com.example.sessiontracker.data.SessionLog
+import com.example.sessiontracker.data.formatHours
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -112,7 +113,11 @@ fun ArchivedPackageCard(pkg: ActivityPackage, viewModel: SessionViewModel, onDel
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "${logs.size} / ${pkg.totalSessions} Sessions Completed",
+                        text = if (pkg.isCourt) {
+                            "${pkg.formatAmount(pkg.usedBy(logs))} / ${pkg.formatAmount(pkg.capacity)} Played"
+                        } else {
+                            "${logs.size} / ${pkg.totalSessions} Sessions Completed"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -221,7 +226,8 @@ fun HistoryLogRow(log: SessionLog) {
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = dateFormatter.format(date),
+                text = dateFormatter.format(date) +
+                    if (log.durationMinutes > 0) " · ${formatHours(log.durationMinutes)}" else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -419,7 +425,8 @@ fun StatsScreen(viewModel: SessionViewModel, innerPadding: PaddingValues) {
     val allPackages by viewModel.allPackages.collectAsState(initial = emptyList())
 
     val totalActivePackages = allPackages.size
-    val totalTargetSessions = allPackages.sumOf { it.totalSessions }
+    val totalTargetSessions = allPackages.filter { !it.isCourt }.sumOf { it.totalSessions }
+    val totalCourtMinutes = allPackages.filter { it.isCourt }.sumOf { it.totalMinutes }
 
     Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
         Text(
@@ -437,6 +444,10 @@ fun StatsScreen(viewModel: SessionViewModel, innerPadding: PaddingValues) {
                 Text("Active Session Packages: $totalActivePackages", style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text("Total Target Sessions: $totalTargetSessions", style = MaterialTheme.typography.titleMedium)
+                if (totalCourtMinutes > 0) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Total Court Hours: ${formatHours(totalCourtMinutes)}", style = MaterialTheme.typography.titleMedium)
+                }
             }
         }
     }
